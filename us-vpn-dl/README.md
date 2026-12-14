@@ -2,9 +2,8 @@
 
 Password-gated landing page (static + API).
 
-Secrets (server-side only):
-- `ADMIN_PASSWORD` — unlock gate
-- `APK_URL` — https URL of the APK; streamed after unlock
+- `ADMIN_PASSWORD` — unlock gate (required App Secret; no baked-in fallback)
+- APK is streamed from bundled `assets/us-vpn.apk` after unlock (not from `public/`)
 
-Local: `ADMIN_PASSWORD=... npm start`  
+Local preview: `ADMIN_PASSWORD=… npm start`  
 Build: `npm run build`

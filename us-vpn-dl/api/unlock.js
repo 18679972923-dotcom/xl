@@ -41,6 +41,11 @@ export default async function handler(req, res) {
     return;
   }
   const expected = expectedPassword();
+  if (!expected) {
+    res.statusCode = 503;
+    res.end("ADMIN_PASSWORD unset");
+    return;
+  }
   const form = Object.fromEntries(new URLSearchParams(await readBody(req)).entries());
   if (!csrfValid(form.csrf || "")) {
     registerFailure(key);

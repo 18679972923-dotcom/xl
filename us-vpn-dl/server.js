@@ -1,6 +1,7 @@
 /**
  * Local preview server: static public/ + /api/* handlers.
  * Production on Vercel uses public/ + api/ directly.
+ * Never serves private/ as static files.
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -33,16 +34,21 @@ const apiMap = {
   "/api/session": "session.js",
   "/api/unlock": "unlock.js",
   "/api/file": "file.js",
-  "/api/assets-block": "assets-block.js",
 };
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-    // Never serve /assets/* as static files.
-    if (url.pathname === "/assets" || url.pathname.startsWith("/assets/")) {
-      const handler = await loadApi("assets-block.js");
-      return handler(req, res);
+    // private/ and assets/ are never static.
+    if (
+      url.pathname === "/private" ||
+      url.pathname.startsWith("/private/") ||
+      url.pathname === "/assets" ||
+      url.pathname.startsWith("/assets/")
+    ) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end("not found");
+      return;
     }
     const apiFile = apiMap[url.pathname];
     if (apiFile) {

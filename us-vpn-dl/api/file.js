@@ -4,14 +4,48 @@ import { fileURLToPath } from "node:url";
 import { sessionOk } from "../lib/auth.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Bundled with the API via includeFiles — not under public/, not a third-party URL.
-const APK_PATH = path.join(__dirname, "..", "assets", "us-vpn.apk");
+// Local-only fallback for preview. Hosted packs omit gitignored binaries — use APK_URL.
+const LOCAL_APK = path.join(__dirname, "..", "private", "us-vpn.apk");
 
 export const config = {
   api: {
     responseLimit: false,
   },
 };
+
+function sendLocal(req, res, filePath) {
+  const stat = fs.statSync(filePath);
+  res.statusCode = 200;
+  res.setHeader("content-type", "application/vnd.android.package-archive");
+  res.setHeader("content-disposition", 'attachment; filename="us-vpn.apk"');
+  res.setHeader("content-length", String(stat.size));
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  fs.createReadStream(filePath).pipe(res);
+}
+
+async function sendRemote(req, res, url) {
+  const upstream = await fetch(url, { redirect: "follow" });
+  if (!upstream.ok || !upstream.body) {
+    res.statusCode = 502;
+    res.setHeader("content-type", "text/plain; charset=utf-8");
+    res.end("upstream APK fetch failed");
+    return;
+  }
+  res.statusCode = 200;
+  res.setHeader("content-type", "application/vnd.android.package-archive");
+  res.setHeader("content-disposition", 'attachment; filename="us-vpn.apk"');
+  const len = upstream.headers.get("content-length");
+  if (len) res.setHeader("content-length", len);
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  const { Readable } = await import("node:stream");
+  Readable.fromWeb(upstream.body).pipe(res);
+}
 
 export default async function handler(req, res) {
   res.setHeader("cache-control", "no-store");
@@ -28,20 +62,26 @@ export default async function handler(req, res) {
     res.end();
     return;
   }
-  if (!fs.existsSync(APK_PATH)) {
-    res.statusCode = 404;
-    res.setHeader("content-type", "text/plain; charset=utf-8");
-    res.end("APK asset missing");
+
+  const apkUrl = (process.env.APK_URL || "").trim();
+  if (apkUrl) {
+    try {
+      await sendRemote(req, res, apkUrl);
+    } catch (err) {
+      console.error(err);
+      res.statusCode = 502;
+      res.setHeader("content-type", "text/plain; charset=utf-8");
+      res.end("upstream APK fetch failed");
+    }
     return;
   }
-  const stat = fs.statSync(APK_PATH);
-  res.statusCode = 200;
-  res.setHeader("content-type", "application/vnd.android.package-archive");
-  res.setHeader("content-disposition", 'attachment; filename="us-vpn.apk"');
-  res.setHeader("content-length", String(stat.size));
-  if (req.method === "HEAD") {
-    res.end();
+
+  if (fs.existsSync(LOCAL_APK)) {
+    sendLocal(req, res, LOCAL_APK);
     return;
   }
-  fs.createReadStream(APK_PATH).pipe(res);
+
+  res.statusCode = 503;
+  res.setHeader("content-type", "text/plain; charset=utf-8");
+  res.end("APK_URL unset");
 }

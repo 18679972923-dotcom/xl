@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 export const COOKIE = "usvpn_dl";
+export const CSRF_COOKIE = "usvpn_csrf";
 export const FAIL_COOKIE = "usvpn_rl";
 export const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 export const CSRF_TTL_MS = 30 * 60 * 1000;
@@ -14,14 +15,17 @@ const attempts = new Map();
 /** @type {{ password: string, key: Buffer } | null} */
 let cachedSigning = null;
 
+/** Random key for fail-cookie HMAC — never derived from ADMIN_PASSWORD (no public oracle). */
+const failHmacKey = crypto.randomBytes(32);
+
 /** Unlock password from App Secret only — no baked-in fallback. */
 export function expectedPassword() {
   return (process.env.ADMIN_PASSWORD || "").trim();
 }
 
 /**
- * Session/CSRF HMAC key derived from ADMIN_PASSWORD via scrypt (cached per isolate).
- * Purpose string separates signing material from the raw unlock compare.
+ * Session-cookie HMAC key from ADMIN_PASSWORD (cached).
+ * Never used to sign values returned before a successful unlock.
  */
 function signingKey() {
   const password = expectedPassword();
@@ -30,7 +34,7 @@ function signingKey() {
     return null;
   }
   if (cachedSigning && cachedSigning.password === password) return cachedSigning.key;
-  const key = crypto.scryptSync(password, "us-vpn-dl-session-v3", 32);
+  const key = crypto.scryptSync(password, "us-vpn-dl-session-v4", 32);
   cachedSigning = { password, key };
   return key;
 }
@@ -62,32 +66,15 @@ export function tokenValid(token) {
   }
 }
 
+/** Random double-submit CSRF (cookie + form). Not derived from ADMIN_PASSWORD. */
 export function issueCsrf() {
-  const key = signingKey();
-  if (!key) return null;
-  const exp = Date.now() + CSRF_TTL_MS;
-  const nonce = crypto.randomBytes(16).toString("hex");
-  const payload = Buffer.from(JSON.stringify({ exp, nonce }), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", key).update(`csrf:${payload}`).digest("base64url");
-  return `${payload}.${sig}`;
+  return crypto.randomBytes(32).toString("base64url");
 }
 
-export function csrfValid(token) {
-  const key = signingKey();
-  if (!key || !token) return false;
-  const parts = String(token).split(".");
-  if (parts.length !== 2) return false;
-  const [payload, sig] = parts;
-  const expected = crypto.createHmac("sha256", key).update(`csrf:${payload}`).digest("base64url");
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-  try {
-    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof data.exp === "number" && Date.now() <= data.exp && typeof data.nonce === "string";
-  } catch {
-    return false;
-  }
+export function csrfValid(req, formToken) {
+  const cookieToken = parseCookies(req.headers.cookie)[CSRF_COOKIE];
+  if (!cookieToken || !formToken) return false;
+  return timingSafeEqualString(cookieToken, formToken);
 }
 
 export function timingSafeEqualString(a, b) {
@@ -109,15 +96,16 @@ export function parseCookies(header) {
 }
 
 /**
- * Client bucket for lockout. On Vercel, trust platform-set x-forwarded-for.
- * Off Vercel (local preview), ignore client-supplied IP headers.
+ * Lockout bucket. On Vercel, use the last X-Forwarded-For hop (platform-appended).
+ * Off Vercel, ignore client-supplied IP headers.
  */
 export function clientKey(req) {
   if (process.env.VERCEL) {
-    const fwd = String(req.headers["x-forwarded-for"] || "")
-      .split(",")[0]
-      .trim();
-    if (fwd) return `v:${fwd}`;
+    const parts = String(req.headers["x-forwarded-for"] || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length) return `v:${parts[parts.length - 1]}`;
   }
   return `s:${req.socket?.remoteAddress || "unknown"}`;
 }
@@ -138,16 +126,13 @@ function rateLimitState(key) {
   return row;
 }
 
-/** Signed fail/lock cookie so lockout survives cold starts when the client keeps cookies. */
 export function readFailState(req) {
-  const key = signingKey();
-  if (!key) return null;
   const raw = parseCookies(req.headers.cookie)[FAIL_COOKIE];
   if (!raw) return null;
   const parts = String(raw).split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
-  const expected = crypto.createHmac("sha256", key).update(`rl:${payload}`).digest("base64url");
+  const expected = crypto.createHmac("sha256", failHmacKey).update(`rl:${payload}`).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -164,8 +149,6 @@ export function readFailState(req) {
 }
 
 export function failCookieValue(state) {
-  const key = signingKey();
-  if (!key) return null;
   const payload = Buffer.from(
     JSON.stringify({
       fails: state.fails,
@@ -174,7 +157,7 @@ export function failCookieValue(state) {
     }),
     "utf8"
   ).toString("base64url");
-  const sig = crypto.createHmac("sha256", key).update(`rl:${payload}`).digest("base64url");
+  const sig = crypto.createHmac("sha256", failHmacKey).update(`rl:${payload}`).digest("base64url");
   return `${payload}.${sig}`;
 }
 
@@ -217,7 +200,7 @@ export function clearFailures(req) {
   attempts.delete(clientKey(req));
 }
 
-/** Browser same-origin navigations only — reject missing / cross-site / none. */
+/** Browser same-origin navigations only. */
 export function allowStateChange(req) {
   return req.headers["sec-fetch-site"] === "same-origin";
 }

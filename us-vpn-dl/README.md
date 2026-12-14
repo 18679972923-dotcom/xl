@@ -3,7 +3,8 @@
 Password-gated landing page (static + API).
 
 - `ADMIN_PASSWORD` — unlock gate (required App Secret; no baked-in fallback)
-- APK is streamed from local `assets/us-vpn.apk` after unlock (gitignored — not on the public GitHub tree; keep a copy under the agent media store for publish)
+- `APK_URL` — HTTPS URL of the APK; server streams it only after unlock (preferred for hosting; large binaries are not packed)
+- Local preview may also use `private/us-vpn.apk` when `APK_URL` is unset
 
-Local preview: place `assets/us-vpn.apk`, then `ADMIN_PASSWORD=… npm start`  
+Local preview: `ADMIN_PASSWORD=… npm start`  
 Build: `npm run build`

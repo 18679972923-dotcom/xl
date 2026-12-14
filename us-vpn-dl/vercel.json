@@ -1,12 +1,10 @@
 {
   "rewrites": [
-    { "source": "/assets/(.*)", "destination": "/api/assets-block" },
     { "source": "/unlock", "destination": "/api/unlock" },
     { "source": "/file/us-vpn.apk", "destination": "/api/file" }
   ],
   "functions": {
     "api/file.js": {
-      "includeFiles": "assets/us-vpn.apk",
       "memory": 1024,
       "maxDuration": 60
     }

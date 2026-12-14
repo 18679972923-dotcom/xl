@@ -1,5 +1,6 @@
 import {
   COOKIE,
+  CSRF_COOKIE,
   FAIL_COOKIE,
   TOKEN_TTL_MS,
   WINDOW_MS,
@@ -58,11 +59,12 @@ export default async function handler(req, res) {
     return;
   }
   const form = Object.fromEntries(new URLSearchParams(await readBody(req)).entries());
-  if (!csrfValid(form.csrf || "")) {
+  if (!csrfValid(req, form.csrf || "")) {
     const state = registerFailure(req);
     const rl = failCookieValue(state);
     redirect(res, "/?err=" + encodeURIComponent("会话失效，请刷新后重试。"), [
       rl ? cookieHeader(FAIL_COOKIE, rl, Math.ceil((WINDOW_MS + LOCK_MS) / 1000)) : null,
+      cookieHeader(CSRF_COOKIE, "", 0),
     ]);
     return;
   }
@@ -72,6 +74,7 @@ export default async function handler(req, res) {
     await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 400)));
     redirect(res, "/?err=" + encodeURIComponent("口令错误"), [
       rl ? cookieHeader(FAIL_COOKIE, rl, Math.ceil((WINDOW_MS + LOCK_MS) / 1000)) : null,
+      cookieHeader(CSRF_COOKIE, "", 0),
     ]);
     return;
   }
@@ -80,5 +83,6 @@ export default async function handler(req, res) {
   redirect(res, "/download.html", [
     cookieHeader(COOKIE, token, Math.floor(TOKEN_TTL_MS / 1000)),
     clearFailCookieHeader(),
+    cookieHeader(CSRF_COOKIE, "", 0),
   ]);
 }

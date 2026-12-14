@@ -1,0 +1,13 @@
+{
+  "name": "us-vpn-dl",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node -e \"import('node:fs').then(fs=>{fs.accessSync('private/us-vpn.apk');console.log('ok')})\""
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

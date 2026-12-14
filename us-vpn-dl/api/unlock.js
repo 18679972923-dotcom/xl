@@ -1,11 +1,16 @@
 import {
   COOKIE,
+  FAIL_COOKIE,
   TOKEN_TTL_MS,
+  WINDOW_MS,
+  LOCK_MS,
   allowStateChange,
+  clearFailCookieHeader,
   clearFailures,
-  clientKey,
+  cookieHeader,
   csrfValid,
   expectedPassword,
+  failCookieValue,
   isLocked,
   issueToken,
   registerFailure,
@@ -21,6 +26,15 @@ function readBody(req) {
   });
 }
 
+function redirect(res, location, extraCookies = []) {
+  res.statusCode = 303;
+  const cookies = extraCookies.filter(Boolean);
+  if (cookies.length === 1) res.setHeader("set-cookie", cookies[0]);
+  else if (cookies.length > 1) res.setHeader("set-cookie", cookies);
+  res.setHeader("location", location);
+  res.end();
+}
+
 export default async function handler(req, res) {
   res.setHeader("cache-control", "no-store");
   if (req.method !== "POST") {
@@ -33,11 +47,8 @@ export default async function handler(req, res) {
     res.end("forbidden");
     return;
   }
-  const key = clientKey(req);
-  if (isLocked(key)) {
-    res.statusCode = 303;
-    res.setHeader("location", "/?err=" + encodeURIComponent("尝试过多，请稍后再试。"));
-    res.end();
+  if (isLocked(req)) {
+    redirect(res, "/?err=" + encodeURIComponent("尝试过多，请稍后再试。"));
     return;
   }
   const expected = expectedPassword();
@@ -48,28 +59,26 @@ export default async function handler(req, res) {
   }
   const form = Object.fromEntries(new URLSearchParams(await readBody(req)).entries());
   if (!csrfValid(form.csrf || "")) {
-    registerFailure(key);
-    res.statusCode = 303;
-    res.setHeader("location", "/?err=" + encodeURIComponent("会话失效，请刷新后重试。"));
-    res.end();
+    const state = registerFailure(req);
+    const rl = failCookieValue(state);
+    redirect(res, "/?err=" + encodeURIComponent("会话失效，请刷新后重试。"), [
+      rl ? cookieHeader(FAIL_COOKIE, rl, Math.ceil((WINDOW_MS + LOCK_MS) / 1000)) : null,
+    ]);
     return;
   }
   if (!timingSafeEqualString(form.password || "", expected)) {
-    registerFailure(key);
+    const state = registerFailure(req);
+    const rl = failCookieValue(state);
     await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 400)));
-    res.statusCode = 303;
-    res.setHeader("location", "/?err=" + encodeURIComponent("口令错误"));
-    res.end();
+    redirect(res, "/?err=" + encodeURIComponent("口令错误"), [
+      rl ? cookieHeader(FAIL_COOKIE, rl, Math.ceil((WINDOW_MS + LOCK_MS) / 1000)) : null,
+    ]);
     return;
   }
-  clearFailures(key);
+  clearFailures(req);
   const token = issueToken();
-  const secure = process.env.VERCEL || process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.statusCode = 303;
-  res.setHeader(
-    "set-cookie",
-    `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(TOKEN_TTL_MS / 1000)}${secure}`
-  );
-  res.setHeader("location", "/download.html");
-  res.end();
+  redirect(res, "/download.html", [
+    cookieHeader(COOKIE, token, Math.floor(TOKEN_TTL_MS / 1000)),
+    clearFailCookieHeader(),
+  ]);
 }

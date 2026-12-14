@@ -5,4 +5,4 @@ node_modules/
 .vercel/
 private/
 *.apk
-!assets/us-vpn.apk
+assets/*.apk

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 export const COOKIE = "usvpn_dl";
+export const FAIL_COOKIE = "usvpn_rl";
 export const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 export const CSRF_TTL_MS = 30 * 60 * 1000;
 export const MAX_ATTEMPTS = 8;
@@ -10,19 +11,28 @@ export const LOCK_MS = 15 * 60 * 1000;
 /** @type {Map<string, { fails: number, windowStart: number, lockedUntil: number }>} */
 const attempts = new Map();
 
+/** @type {{ password: string, key: Buffer } | null} */
+let cachedSigning = null;
+
 /** Unlock password from App Secret only — no baked-in fallback. */
 export function expectedPassword() {
   return (process.env.ADMIN_PASSWORD || "").trim();
 }
 
 /**
- * Session/CSRF HMAC key derived from ADMIN_PASSWORD via scrypt.
+ * Session/CSRF HMAC key derived from ADMIN_PASSWORD via scrypt (cached per isolate).
  * Purpose string separates signing material from the raw unlock compare.
  */
 function signingKey() {
   const password = expectedPassword();
-  if (!password) return null;
-  return crypto.scryptSync(password, "us-vpn-dl-session-v3", 32);
+  if (!password) {
+    cachedSigning = null;
+    return null;
+  }
+  if (cachedSigning && cachedSigning.password === password) return cachedSigning.key;
+  const key = crypto.scryptSync(password, "us-vpn-dl-session-v3", 32);
+  cachedSigning = { password, key };
+  return key;
 }
 
 export function issueToken() {
@@ -98,14 +108,18 @@ export function parseCookies(header) {
   return out;
 }
 
+/**
+ * Client bucket for lockout. On Vercel, trust platform-set x-forwarded-for.
+ * Off Vercel (local preview), ignore client-supplied IP headers.
+ */
 export function clientKey(req) {
-  const vercel = String(req.headers["x-vercel-forwarded-for"] || "")
-    .split(",")[0]
-    .trim();
-  if (vercel) return vercel;
-  const realIp = String(req.headers["x-real-ip"] || "").trim();
-  if (realIp) return realIp;
-  return req.socket?.remoteAddress || "unknown";
+  if (process.env.VERCEL) {
+    const fwd = String(req.headers["x-forwarded-for"] || "")
+      .split(",")[0]
+      .trim();
+    if (fwd) return `v:${fwd}`;
+  }
+  return `s:${req.socket?.remoteAddress || "unknown"}`;
 }
 
 function rateLimitState(key) {
@@ -124,26 +138,93 @@ function rateLimitState(key) {
   return row;
 }
 
-export function isLocked(key) {
-  return Date.now() < rateLimitState(key).lockedUntil;
+/** Signed fail/lock cookie so lockout survives cold starts when the client keeps cookies. */
+export function readFailState(req) {
+  const key = signingKey();
+  if (!key) return null;
+  const raw = parseCookies(req.headers.cookie)[FAIL_COOKIE];
+  if (!raw) return null;
+  const parts = String(raw).split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac("sha256", key).update(`rl:${payload}`).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (typeof data.fails !== "number" || typeof data.lockedUntil !== "number") return null;
+    if (typeof data.windowStart !== "number") return null;
+    const now = Date.now();
+    if (now - data.windowStart > WINDOW_MS && now > data.lockedUntil) return null;
+    return data;
+  } catch {
+    return null;
+  }
 }
 
-export function registerFailure(key) {
-  const row = rateLimitState(key);
-  row.fails += 1;
-  if (row.fails >= MAX_ATTEMPTS) row.lockedUntil = Date.now() + LOCK_MS;
+export function failCookieValue(state) {
+  const key = signingKey();
+  if (!key) return null;
+  const payload = Buffer.from(
+    JSON.stringify({
+      fails: state.fails,
+      windowStart: state.windowStart,
+      lockedUntil: state.lockedUntil,
+    }),
+    "utf8"
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", key).update(`rl:${payload}`).digest("base64url");
+  return `${payload}.${sig}`;
 }
 
-export function clearFailures(key) {
-  attempts.delete(key);
+export function cookieHeader(name, value, maxAgeSec) {
+  const secure = process.env.VERCEL || process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${secure}`;
 }
 
+export function clearFailCookieHeader() {
+  return cookieHeader(FAIL_COOKIE, "", 0);
+}
+
+export function isLocked(req) {
+  const now = Date.now();
+  const mem = rateLimitState(clientKey(req));
+  if (now < mem.lockedUntil) return true;
+  const cookie = readFailState(req);
+  return !!(cookie && now < cookie.lockedUntil);
+}
+
+export function registerFailure(req) {
+  const mem = rateLimitState(clientKey(req));
+  mem.fails += 1;
+  if (mem.fails >= MAX_ATTEMPTS) mem.lockedUntil = Date.now() + LOCK_MS;
+
+  const prev = readFailState(req);
+  const windowStart = prev && Date.now() - prev.windowStart <= WINDOW_MS ? prev.windowStart : mem.windowStart;
+  const fails = Math.max(mem.fails, prev ? prev.fails + 1 : mem.fails);
+  const lockedUntil = Math.max(
+    mem.lockedUntil,
+    fails >= MAX_ATTEMPTS ? Date.now() + LOCK_MS : prev?.lockedUntil || 0
+  );
+  if (fails >= MAX_ATTEMPTS) mem.lockedUntil = Math.max(mem.lockedUntil, lockedUntil);
+  mem.fails = Math.max(mem.fails, fails);
+
+  return { fails: mem.fails, windowStart, lockedUntil: mem.lockedUntil };
+}
+
+export function clearFailures(req) {
+  attempts.delete(clientKey(req));
+}
+
+/** Browser same-origin navigations only — reject missing / cross-site / none. */
 export function allowStateChange(req) {
-  const site = req.headers["sec-fetch-site"];
-  return site === "same-origin" || site === "none";
+  return req.headers["sec-fetch-site"] === "same-origin";
 }
 
 export function sessionOk(req) {
   const cookies = parseCookies(req.headers.cookie);
-  return tokenValid(cookies[COOKIE]);
+  const token = cookies[COOKIE];
+  if (!token) return false;
+  return tokenValid(token);
 }

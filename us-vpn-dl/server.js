@@ -295,7 +295,7 @@ async function streamApk(res, method) {
   fs.createReadStream(APK_PATH).pipe(res);
 }
 
-const app = http.createServer(async (req, res) => {
+async function handle(req, res) {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const method = req.method || "GET";
@@ -354,8 +354,19 @@ const app = http.createServer(async (req, res) => {
     console.error(err);
     send(res, htmlPage(`<h1>US VPN</h1><p class="err">服务器错误。</p>`, 500));
   }
+}
+
+const app = http.createServer((req, res) => {
+  void handle(req, res);
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`us-vpn-dl listening on http://127.0.0.1:${PORT}`);
-});
+// Vercel / serverless: export the request handler. Local: listen.
+export default function handler(req, res) {
+  return handle(req, res);
+}
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`us-vpn-dl listening on http://127.0.0.1:${PORT}`);
+  });
+}

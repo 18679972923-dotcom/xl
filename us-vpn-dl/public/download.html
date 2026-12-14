@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>US VPN</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      background: radial-gradient(1200px 600px at 20% 0%, #0f3d2e 0%, #06261c 45%, #03150f 100%);
+      color: #f4fff8;
+    }
+    main {
+      width: min(420px, 92vw); padding: 2rem; border: 1px solid #2f6b55;
+      background: rgba(6, 38, 28, 0.72); backdrop-filter: blur(8px);
+    }
+    h1 { margin: 0 0 .5rem; font-size: 2rem; letter-spacing: .06em; color: #c8f560; }
+    p { margin: 0 0 1.25rem; color: #9bc4b0; line-height: 1.5; }
+    .btn {
+      display: inline-block; margin-top: 1rem; padding: .9rem 1.2rem; border: 1px solid #c8f560;
+      background: #0b3d2e; color: #c8f560; font-size: 1rem; text-decoration: none;
+    }
+    .note { font-size: .85rem; color: #6f9888; margin-top: 1.25rem; }
+    code { color: #c8f560; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>US VPN</h1>
+    <p>已解锁。下载后允许「未知来源」安装，打开应用点主按钮连接；期望出口 <code>198.3.125.201</code>。</p>
+    <a class="btn" href="/api/file">下载 us-vpn.apk</a>
+    <p class="note">仅 arm64-v8a。首次需授予 VPN 权限。</p>
+  </main>
+  <script>
+    fetch("/api/session", { credentials: "same-origin" })
+      .then((r) => r.json())
+      .then((d) => { if (!d.ok) location.replace("/"); })
+      .catch(() => location.replace("/"));
+  </script>
+</body>
+</html>

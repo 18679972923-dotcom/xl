@@ -1,5 +1,10 @@
 # US VPN download gate
 
-Password-gated landing page.
-- `ADMIN_PASSWORD` — unlock gate (server-side only)
-- `APK_URL` — https URL of the APK; after unlock the server streams it (APK is not stored in this pack)
+Password-gated landing page (static + API).
+
+Secrets (server-side only):
+- `ADMIN_PASSWORD` — unlock gate
+- `APK_URL` — https URL of the APK; streamed after unlock
+
+Local: `ADMIN_PASSWORD=... npm start`  
+Build: `npm run build`

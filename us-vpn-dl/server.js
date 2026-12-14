@@ -33,11 +33,17 @@ const apiMap = {
   "/api/session": "session.js",
   "/api/unlock": "unlock.js",
   "/api/file": "file.js",
+  "/api/assets-block": "assets-block.js",
 };
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    // Never serve /assets/* as static files.
+    if (url.pathname === "/assets" || url.pathname.startsWith("/assets/")) {
+      const handler = await loadApi("assets-block.js");
+      return handler(req, res);
+    }
     const apiFile = apiMap[url.pathname];
     if (apiFile) {
       const handler = await loadApi(apiFile);

@@ -4,12 +4,8 @@ import { fileURLToPath } from "node:url";
 import { sessionOk } from "../lib/auth.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Bundled with the API via includeFiles — not under public/, not a third-party URL.
 const APK_PATH = path.join(__dirname, "..", "assets", "us-vpn.apk");
-
-// Stable public HTTPS copy of the same committed asset (CDN-friendly for large APK).
-// API still requires unlock session before redirecting.
-const PUBLIC_ASSET_URL =
-  "https://raw.githubusercontent.com/18679972923-dotcom/xl/cursor/us-vpn-host-872b/us-vpn-dl/assets/us-vpn.apk";
 
 export const config = {
   api: {
@@ -32,16 +28,6 @@ export default async function handler(req, res) {
     res.end();
     return;
   }
-
-  // On Vercel, large APK responses are unreliable through serverless — redirect to
-  // the same committed asset on GitHub after the unlock gate.
-  if (process.env.VERCEL && process.env.APK_FORCE_STREAM !== "1") {
-    res.statusCode = 302;
-    res.setHeader("location", PUBLIC_ASSET_URL);
-    res.end();
-    return;
-  }
-
   if (!fs.existsSync(APK_PATH)) {
     res.statusCode = 404;
     res.setHeader("content-type", "text/plain; charset=utf-8");

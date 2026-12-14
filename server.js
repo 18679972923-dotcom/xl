@@ -7,16 +7,45 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APK_PATH = path.join(__dirname, "private", "us-vpn.apk");
 const PORT = Number(process.env.PORT || 3456);
-// Public download gate password (user-requested). Bound as ADMIN_PASSWORD.
 const PASSWORD = process.env.ADMIN_PASSWORD || "";
 const COOKIE = "usvpn_dl";
 const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 
-/** @type {Map<string, number>} */
-const sessions = new Map();
-
 function expectedPassword() {
   return PASSWORD || null;
+}
+
+function signingKey() {
+  const password = expectedPassword();
+  if (!password) return null;
+  return crypto.createHmac("sha256", "us-vpn-dl-v1").update(password).digest();
+}
+
+function issueToken() {
+  const key = signingKey();
+  if (!key) return null;
+  const exp = Date.now() + TOKEN_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ exp }), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", key).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function tokenValid(token) {
+  const key = signingKey();
+  if (!key || !token) return false;
+  const parts = String(token).split(".");
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac("sha256", key).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return typeof data.exp === "number" && Date.now() <= data.exp;
+  } catch {
+    return false;
+  }
 }
 
 function timingSafeEqualString(a, b) {
@@ -39,14 +68,7 @@ function parseCookies(header) {
 
 function hasValidSession(req) {
   const cookies = parseCookies(req.headers.cookie);
-  const token = cookies[COOKIE];
-  if (!token) return false;
-  const exp = sessions.get(token);
-  if (!exp || Date.now() > exp) {
-    sessions.delete(token);
-    return false;
-  }
-  return true;
+  return tokenValid(cookies[COOKIE]);
 }
 
 function allowStateChange(req) {
@@ -179,8 +201,7 @@ const app = http.createServer(async (req, res) => {
       if (!timingSafeEqualString(form.password || "", expected)) {
         return send(res, loginForm("口令错误"));
       }
-      const token = crypto.randomBytes(24).toString("hex");
-      sessions.set(token, Date.now() + TOKEN_TTL_MS);
+      const token = issueToken();
       const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
       res.writeHead(303, {
         location: "/",
@@ -190,7 +211,7 @@ const app = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    if (method === "GET" && url.pathname === "/file/us-vpn.apk") {
+    if ((method === "GET" || method === "HEAD") && url.pathname === "/file/us-vpn.apk") {
       if (!hasValidSession(req)) {
         res.writeHead(302, { location: "/", "cache-control": "no-store" });
         return res.end();
@@ -205,6 +226,7 @@ const app = http.createServer(async (req, res) => {
         "content-disposition": 'attachment; filename="us-vpn.apk"',
         "cache-control": "no-store",
       });
+      if (method === "HEAD") return res.end();
       fs.createReadStream(APK_PATH).pipe(res);
       return;
     }

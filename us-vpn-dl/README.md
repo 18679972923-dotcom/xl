@@ -1,4 +1,4 @@
 # US VPN download gate
 
-Password-gated APK download page. Set `ADMIN_PASSWORD` in the host environment.
-Possession of the link + password equals node access — do not share publicly beyond the intended recipient.
+Password-gated landing page. Set `ADMIN_PASSWORD` in the host environment.
+The personal APK (node access) is not stored in this site pack; keep it in Project media or wire a separate delivery path.

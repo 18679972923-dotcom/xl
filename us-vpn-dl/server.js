@@ -5,11 +5,54 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Local preview only — not shipped in the published pack (.gitignore).
 const APK_PATH = path.join(__dirname, "private", "us-vpn.apk");
 const PORT = Number(process.env.PORT || 3456);
 const PASSWORD = process.env.ADMIN_PASSWORD || "";
 const COOKIE = "usvpn_dl";
 const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
+const CSRF_TTL_MS = 30 * 60 * 1000;
+const MAX_ATTEMPTS = 8;
+const WINDOW_MS = 15 * 60 * 1000;
+const LOCK_MS = 15 * 60 * 1000;
+
+/** @type {Map<string, { fails: number, windowStart: number, lockedUntil: number }>} */
+const attempts = new Map();
+
+function clientKey(req) {
+  const xf = String(req.headers["x-forwarded-for"] || "")
+    .split(",")[0]
+    .trim();
+  return xf || req.socket.remoteAddress || "unknown";
+}
+
+function rateLimitState(key) {
+  const now = Date.now();
+  let row = attempts.get(key);
+  if (!row || now - row.windowStart > WINDOW_MS) {
+    row = { fails: 0, windowStart: now, lockedUntil: 0 };
+    attempts.set(key, row);
+  }
+  return row;
+}
+
+function isLocked(key) {
+  const row = rateLimitState(key);
+  return Date.now() < row.lockedUntil;
+}
+
+function registerFailure(key) {
+  const row = rateLimitState(key);
+  row.fails += 1;
+  if (row.fails >= MAX_ATTEMPTS) {
+    row.lockedUntil = Date.now() + LOCK_MS;
+  }
+  return row;
+}
+
+function clearFailures(key) {
+  attempts.delete(key);
+}
 
 function expectedPassword() {
   return PASSWORD || null;
@@ -48,6 +91,34 @@ function tokenValid(token) {
   }
 }
 
+function issueCsrf() {
+  const key = signingKey();
+  if (!key) return null;
+  const exp = Date.now() + CSRF_TTL_MS;
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const payload = Buffer.from(JSON.stringify({ exp, nonce }), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", key).update(`csrf:${payload}`).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function csrfValid(token) {
+  const key = signingKey();
+  if (!key || !token) return false;
+  const parts = String(token).split(".");
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac("sha256", key).update(`csrf:${payload}`).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return typeof data.exp === "number" && Date.now() <= data.exp && typeof data.nonce === "string";
+  } catch {
+    return false;
+  }
+}
+
 function timingSafeEqualString(a, b) {
   const ba = Buffer.from(String(a));
   const bb = Buffer.from(String(b));
@@ -71,21 +142,10 @@ function hasValidSession(req) {
   return tokenValid(cookies[COOKIE]);
 }
 
+/** Only Sec-Fetch-Site; no Origin/Host fallback (breaks after publish). */
 function allowStateChange(req) {
   const site = req.headers["sec-fetch-site"];
-  if (site === "same-origin" || site === "none") return true;
-  if (!site) {
-    const origin = req.headers.origin;
-    if (!origin || origin === "null") return false;
-    try {
-      const u = new URL(origin);
-      const host = req.headers.host || "";
-      return u.host === host;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return site === "same-origin" || site === "none";
 }
 
 function htmlPage(body, status = 200, extraHeaders = {}) {
@@ -139,25 +199,42 @@ function htmlPage(body, status = 200, extraHeaders = {}) {
 }
 
 function loginForm(error) {
+  const csrf = issueCsrf() || "";
   return htmlPage(`
     <h1>US VPN</h1>
-    <p>一键 Android APK 下载。持有下载链接与口令即等于节点访问权，请勿外传。</p>
+    <p>一键 Android APK 下载门。持有链接与口令请勿外传。</p>
     <form method="POST" action="/unlock">
+      <input type="hidden" name="csrf" value="${csrf}" />
       <label for="password">访问口令</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required />
       <button type="submit">解锁下载</button>
       ${error ? `<div class="err">${error}</div>` : ""}
     </form>
-    <p class="note">arm64 · VpnService · sing-box / libbox · VLESS Reality Vision</p>
+    <p class="note">arm64 · VpnService · sing-box / libbox</p>
   `);
 }
 
+function apkAvailableLocally() {
+  try {
+    return fs.existsSync(APK_PATH);
+  } catch {
+    return false;
+  }
+}
+
 function downloadPage() {
+  if (apkAvailableLocally()) {
+    return htmlPage(`
+      <h1>US VPN</h1>
+      <p>已解锁。安装后点主按钮连接；期望出口 IP <code>198.3.125.201</code>。</p>
+      <a class="btn" href="/file/us-vpn.apk">下载 us-vpn.apk</a>
+      <p class="note">仅 arm64-v8a。首次需授权 VPN。</p>
+    `);
+  }
   return htmlPage(`
     <h1>US VPN</h1>
-    <p>已解锁。安装后点主按钮连接；期望出口 IP <code>198.3.125.201</code>。</p>
-    <a class="btn" href="/file/us-vpn.apk">下载 us-vpn.apk</a>
-    <p class="note">仅 arm64-v8a。首次需授权 VPN。下载页与 APK 均含个人节点配置。</p>
+    <p>已解锁。APK 尚未挂到本下载站（个人节点包不放在站点文件里）。</p>
+    <p class="note">本地/中控媒体路径仍有安装包可供拷贝；短链如何挂包需你确认一种方式。</p>
   `);
 }
 
@@ -180,6 +257,7 @@ const app = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const method = req.method || "GET";
+    const key = clientKey(req);
 
     if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       if (!expectedPassword()) {
@@ -193,14 +271,25 @@ const app = http.createServer(async (req, res) => {
       if (!allowStateChange(req)) {
         return send(res, htmlPage(`<h1>US VPN</h1><p class="err">拒绝跨站请求。</p>`, 403));
       }
+      if (isLocked(key)) {
+        return send(res, loginForm("尝试过多，请稍后再试。"));
+      }
       const expected = expectedPassword();
       if (!expected) {
         return send(res, htmlPage(`<h1>US VPN</h1><p class="err">未配置口令。</p>`, 503));
       }
       const form = parseForm(await readBody(req));
+      if (!csrfValid(form.csrf || "")) {
+        registerFailure(key);
+        return send(res, loginForm("会话失效，请刷新后重试。"));
+      }
       if (!timingSafeEqualString(form.password || "", expected)) {
+        registerFailure(key);
+        // Small delay to slow brute force even under the attempt cap.
+        await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 400)));
         return send(res, loginForm("口令错误"));
       }
+      clearFailures(key);
       const token = issueToken();
       const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
       res.writeHead(303, {
@@ -216,8 +305,8 @@ const app = http.createServer(async (req, res) => {
         res.writeHead(302, { location: "/", "cache-control": "no-store" });
         return res.end();
       }
-      if (!fs.existsSync(APK_PATH)) {
-        return send(res, htmlPage(`<h1>US VPN</h1><p class="err">APK 缺失。</p>`, 404));
+      if (!apkAvailableLocally()) {
+        return send(res, htmlPage(`<h1>US VPN</h1><p class="err">APK 未挂载到本站。</p>`, 404));
       }
       const stat = fs.statSync(APK_PATH);
       res.writeHead(200, {

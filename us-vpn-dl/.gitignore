@@ -3,6 +3,6 @@ node_modules/
 .env
 *.log
 .vercel/
-# Personal one-tap APK embeds node access — keep out of the hosted pack.
 private/
 *.apk
+!assets/us-vpn.apk

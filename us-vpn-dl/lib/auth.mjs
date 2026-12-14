@@ -7,26 +7,25 @@ export const MAX_ATTEMPTS = 8;
 export const WINDOW_MS = 15 * 60 * 1000;
 export const LOCK_MS = 15 * 60 * 1000;
 
+/** User-chosen unlock password (optional ADMIN_PASSWORD override). */
+const BUILTIN_PASSWORD = "200208";
+
 /** @type {Map<string, { fails: number, windowStart: number, lockedUntil: number }>} */
 const attempts = new Map();
 
 export function expectedPassword() {
-  return process.env.ADMIN_PASSWORD || "";
-}
-
-export function apkUrl() {
-  return (process.env.APK_URL || "").trim();
+  const fromEnv = (process.env.ADMIN_PASSWORD || "").trim();
+  return fromEnv || BUILTIN_PASSWORD;
 }
 
 function signingKey() {
   const password = expectedPassword();
-  if (!password) return null;
-  return crypto.createHmac("sha256", "us-vpn-dl-v1").update(password).digest();
+  // Salted derivation so the raw password is not used directly as HMAC key material.
+  return crypto.scryptSync(password, "us-vpn-dl-v2", 32);
 }
 
 export function issueToken() {
   const key = signingKey();
-  if (!key) return null;
   const exp = Date.now() + TOKEN_TTL_MS;
   const payload = Buffer.from(JSON.stringify({ exp }), "utf8").toString("base64url");
   const sig = crypto.createHmac("sha256", key).update(payload).digest("base64url");
@@ -34,8 +33,8 @@ export function issueToken() {
 }
 
 export function tokenValid(token) {
+  if (!token) return false;
   const key = signingKey();
-  if (!key || !token) return false;
   const parts = String(token).split(".");
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
@@ -53,7 +52,6 @@ export function tokenValid(token) {
 
 export function issueCsrf() {
   const key = signingKey();
-  if (!key) return null;
   const exp = Date.now() + CSRF_TTL_MS;
   const nonce = crypto.randomBytes(16).toString("hex");
   const payload = Buffer.from(JSON.stringify({ exp, nonce }), "utf8").toString("base64url");
@@ -62,8 +60,8 @@ export function issueCsrf() {
 }
 
 export function csrfValid(token) {
+  if (!token) return false;
   const key = signingKey();
-  if (!key || !token) return false;
   const parts = String(token).split(".");
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
@@ -98,10 +96,14 @@ export function parseCookies(header) {
 }
 
 export function clientKey(req) {
-  const xf = String(req.headers["x-forwarded-for"] || "")
+  // Prefer platform-provided client IP; do not trust first X-Forwarded-For alone.
+  const vercel = String(req.headers["x-vercel-forwarded-for"] || "")
     .split(",")[0]
     .trim();
-  return xf || req.socket?.remoteAddress || "unknown";
+  if (vercel) return vercel;
+  const realIp = String(req.headers["x-real-ip"] || "").trim();
+  if (realIp) return realIp;
+  return req.socket?.remoteAddress || "unknown";
 }
 
 function rateLimitState(key) {
@@ -110,6 +112,13 @@ function rateLimitState(key) {
   if (!row || now - row.windowStart > WINDOW_MS) {
     row = { fails: 0, windowStart: now, lockedUntil: 0 };
     attempts.set(key, row);
+  }
+  // Cap map growth
+  if (attempts.size > 5000) {
+    for (const [k, v] of attempts) {
+      if (now - v.windowStart > WINDOW_MS && now > v.lockedUntil) attempts.delete(k);
+      if (attempts.size <= 2000) break;
+    }
   }
   return row;
 }

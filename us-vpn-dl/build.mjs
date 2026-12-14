@@ -3,20 +3,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const publicDir = path.join(root, "public");
-fs.mkdirSync(publicDir, { recursive: true });
-
-// Ensure static entry exists (also committed); build is a no-op validation.
-for (const name of ["index.html", "download.html"]) {
-  const p = path.join(publicDir, name);
-  if (!fs.existsSync(p)) {
-    throw new Error(`missing ${name}`);
-  }
+const need = [
+  "public/index.html",
+  "public/download.html",
+  "api/unlock.js",
+  "api/file.js",
+  "api/csrf.js",
+  "api/session.js",
+  "assets/us-vpn.apk",
+];
+for (const rel of need) {
+  const p = path.join(root, rel);
+  if (!fs.existsSync(p)) throw new Error(`missing ${rel}`);
 }
-if (!fs.existsSync(path.join(root, "api", "unlock.js"))) {
-  throw new Error("missing api/unlock.js");
-}
-if (!fs.existsSync(path.join(root, "api", "file.js"))) {
-  throw new Error("missing api/file.js");
-}
-console.log("build ok");
+const size = fs.statSync(path.join(root, "assets/us-vpn.apk")).size;
+if (size < 1_000_000) throw new Error("APK asset too small");
+console.log(`build ok (apk ${size} bytes)`);

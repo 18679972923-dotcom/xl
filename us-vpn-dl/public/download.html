@@ -29,9 +29,9 @@
 <body>
   <main>
     <h1>US VPN</h1>
-    <p>已解锁。安装后点主按钮连接；期望出口 IP <code>198.3.125.201</code>。</p>
+    <p>已解锁。下载后允许「未知来源」安装，打开应用点主按钮连接；期望出口 <code>198.3.125.201</code>。</p>
     <a class="btn" href="/api/file">下载 us-vpn.apk</a>
-    <p class="note">仅 arm64-v8a。首次需授权 VPN。若下载失败，请确认已配置 APK_URL。</p>
+    <p class="note">仅 arm64-v8a。首次需授予 VPN 权限。</p>
   </main>
   <script>
     fetch("/api/session", { credentials: "same-origin" })

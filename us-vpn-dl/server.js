@@ -233,8 +233,9 @@ function downloadPage() {
   }
   return htmlPage(`
     <h1>US VPN</h1>
-    <p>已解锁。APK 尚未挂到本下载站（个人节点包不放在站点文件里）。</p>
-    <p class="note">本地/中控媒体路径仍有安装包可供拷贝；短链如何挂包需你确认一种方式。</p>
+    <p>已解锁。本短链站点不托管安装包文件；请从中控媒体路径安装：</p>
+    <p><code>media/us-vpn.apk</code></p>
+    <p class="note">仅 arm64-v8a。安装后点主按钮连接；期望出口 <code>198.3.125.201</code>。</p>
   `);
 }
 
